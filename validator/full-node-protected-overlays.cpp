@@ -129,19 +129,11 @@ void FullNodeProtectedOverlay::process_block_candidate_broadcast(PublicKeyHash s
   BlockIdExt block_id;
   CatchainSeqno cc_seqno;
   td::uint32 validator_set_hash;
-  td::BufferSlice data;
+  block::BlockDataWithHashes data;
   auto S = deserialize_block_candidate_broadcast(query, block_id, cc_seqno, validator_set_hash, data,
                                                  overlay::Overlays::max_fec_broadcast_size());
   if (S.is_error()) {
-    LOG(DEBUG) << "dropped broadcast: " << S;
-    return;
-  }
-  if (data.size() > FullNode::max_block_size()) {
-    VLOG(full_node, WARNING) << "received block candidate with too big size from " << src;
-    return;
-  }
-  if (td::sha256_bits256(data.as_slice()) != block_id.file_hash) {
-    VLOG(full_node, WARNING) << "received block candidate with incorrect file hash from " << src;
+    VLOG(full_node, WARNING) << "received bad block candidate from " << src << " : " << S;
     return;
   }
   VLOG(full_node, DEBUG) << "Received newBlockCandidate in protected overlay from " << src << ": " << block_id;
@@ -490,7 +482,7 @@ void FullNodeProtectedOverlay::update_authorized_nodes(std::vector<adnl::AdnlNod
   }
 }
 
-td::actor::Task<QuerySender> FullNodeProtectedOverlay::get_query_sender() {
+td::actor::Task<QuerySender> FullNodeProtectedOverlay::get_query_sender(bool require_min_peers) {
   class QuerySenderImpl : public QuerySenderInterface {
    public:
     QuerySenderImpl(adnl::AdnlNodeIdShort peer_id, adnl::AdnlNodeIdShort local_id, overlay::OverlayIdShort overlay_id,
@@ -535,7 +527,7 @@ td::actor::Task<QuerySender> FullNodeProtectedOverlay::get_query_sender() {
   if (!inited_) {
     co_return td::Status::Error(ErrorCode::notready, "not inited");
   }
-  if (alive_peers_.size() <= std::min<size_t>(current_validators_adnl_.size() / 2, 20)) {
+  if (require_min_peers && alive_peers_.size() <= std::min<size_t>(current_validators_adnl_.size() / 2, 20)) {
     co_return td::Status::Error(ErrorCode::notready, "too few alive nodes");
   }
   auto peer = alive_peers_.get_random_key();
