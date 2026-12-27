@@ -1,9 +1,15 @@
 set(VALIDATOR_ENGINE_SOURCE
+  pgo.cpp
   validator-engine.hpp
   validator-engine.cpp
 )
 
 add_executable(validator-engine ${VALIDATOR_ENGINE_SOURCE})
+if(TON_PGO_MODE STREQUAL "generate")
+  target_compile_definitions(validator-engine PRIVATE "$<$<CONFIG:Release>:TON_VALIDATOR_PGO_GENERATE>")
+elseif(TON_PGO_MODE STREQUAL "use")
+  target_compile_definitions(validator-engine PRIVATE "$<$<CONFIG:Release>:TON_VALIDATOR_PGO_USE>")
+endif()
 target_link_libraries(validator-engine metrics overlay tdutils tdactor adnl tl_api dht
   quic full-node validator ton_validator validator
   fift-lib memprof git ${JEMALLOC_LIBRARIES})

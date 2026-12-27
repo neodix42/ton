@@ -68,6 +68,7 @@
 #include "errorcode.h"
 #include "overlay-manager.h"
 #include "overlays.h"
+#include "pgo.h"
 #include "validator-engine.hpp"
 
 #if TD_DARWIN || TD_LINUX
@@ -1386,9 +1387,6 @@ void ValidatorEngine::set_local_config(std::string str) {
 void ValidatorEngine::set_global_config(std::string str) {
   global_config_ = str;
 }
-void ValidatorEngine::set_db_root(std::string db_root) {
-  db_root_ = db_root;
-}
 void ValidatorEngine::schedule_shutdown(double at) {
   td::Timestamp ts = td::Timestamp::at_unix(at);
   if (ts.is_in_past()) {
@@ -1398,7 +1396,7 @@ void ValidatorEngine::schedule_shutdown(double at) {
     ton::delay_action(
         []() {
           LOG(WARNING) << "Shutting down as scheduled";
-          std::_Exit(0);
+          std::_Exit(ton::validator::pgo::finish() ? 0 : 2);
         },
         ts);
   }
@@ -5416,6 +5414,7 @@ int main(int argc, char *argv[]) {
 
   LOG_STATUS(td::change_maximize_rlimit(td::RlimitType::nofile, 3145728));
 
+  std::string db_root = "/var/ton-work/db/";
   std::vector<std::function<void()>> acts;
 
   td::OptionParser p;
@@ -5451,6 +5450,11 @@ int main(int argc, char *argv[]) {
   p.add_option('V', "version", "shows validator-engine build information", [&]() {
     std::cout << "validator-engine build information: [ Commit: " << GitMetadata::CommitSHA1()
               << ", Date: " << GitMetadata::CommitDate() << "]\n";
+#if defined(TON_VALIDATOR_PGO_GENERATE)
+    std::cout << "PGO mode: generate\n";
+#elif defined(TON_VALIDATOR_PGO_USE)
+    std::cout << "PGO mode: use\n";
+#endif
     std::exit(0);
   });
   p.add_option('h', "help", "prints_help", [&]() {
@@ -5474,9 +5478,7 @@ int main(int argc, char *argv[]) {
     acts.push_back([&x, addr]() { td::actor::send_closure(x, &ValidatorEngine::add_ip, addr); });
     return td::Status::OK();
   });
-  p.add_option('D', "db", "root for dbs", [&](td::Slice fname) {
-    acts.push_back([&x, fname = fname.str()]() { td::actor::send_closure(x, &ValidatorEngine::set_db_root, fname); });
-  });
+  p.add_option('D', "db", "root for dbs", [&](td::Slice fname) { db_root = fname.str(); });
   p.add_option('f', "fift-dir", "directory with fift scripts", [&](td::Slice fname) {
     acts.push_back([&x, fname = fname.str()]() { td::actor::send_closure(x, &ValidatorEngine::set_fift_dir, fname); });
   });
@@ -5998,6 +6000,7 @@ int main(int argc, char *argv[]) {
     td::set_log_fatal_error_callback([](td::CSlice s) { std::cerr << "FATAL_ERROR: " << s.c_str() << std::endl; });
   }
 
+  ton::validator::pgo::init(db_root);
   td::set_runtime_signal_handler(1, need_stats).ensure();
   td::set_runtime_signal_handler(2, need_scheduler_status).ensure();
 
@@ -6011,7 +6014,7 @@ int main(int argc, char *argv[]) {
 
   scheduler.run_in_context([&] {
     vm::init_vm().ensure();
-    x = td::actor::create_actor<ValidatorEngine>("validator-engine");
+    x = td::actor::create_actor<ValidatorEngine>("validator-engine", std::move(db_root));
     for (auto &act : acts) {
       act();
     }
@@ -6019,6 +6022,7 @@ int main(int argc, char *argv[]) {
     td::actor::send_closure(x, &ValidatorEngine::run);
   });
   while (scheduler.run(1)) {
+    ton::validator::pgo::poll();
     if (need_stats_flag.exchange(false)) {
       dump_stats();
     }
@@ -6035,5 +6039,5 @@ int main(int argc, char *argv[]) {
     }
   }
 
-  return 0;
+  return ton::validator::pgo::finish() ? 0 : 2;
 }

@@ -11,6 +11,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
   message(STATUS "Enabling ThinLTO by default for Linux Clang Release builds")
 endif()
 
+include(CMake/ValidatorPGO.cmake)
+
 #Compilation database
 set(CMAKE_EXPORT_COMPILE_COMMANDS 1)
 

@@ -177,7 +177,7 @@ class ValidatorEngine : public td::actor::Actor {
 
   std::string fift_dir_ = "";
 
-  std::string db_root_ = "/var/ton-work/db/";
+  std::string db_root_;
 
   std::vector<td::IPAddress> addrs_;
   std::vector<td::IPAddress> proxy_addrs_;
@@ -286,7 +286,6 @@ class ValidatorEngine : public td::actor::Actor {
   void set_fift_dir(std::string str) {
     fift_dir_ = str;
   }
-  void set_db_root(std::string db_root);
   void set_state_ttl(double t) {
     state_ttl_ = t;
   }
@@ -434,7 +433,7 @@ class ValidatorEngine : public td::actor::Actor {
   }
 
   void start_up() override;
-  ValidatorEngine() {
+  explicit ValidatorEngine(std::string db_root) : db_root_(std::move(db_root)) {
   }
 
   // load config
