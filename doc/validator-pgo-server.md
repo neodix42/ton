@@ -12,10 +12,10 @@ sudo /usr/src/ton/assembly/native/build-ubuntu-shared-pgo.sh
 
 The script stores builds and results in `/usr/bin/ton/pgo-build`. It installs each build at the path of the running `validator-engine` executable, for example `/usr/bin/ton/validator-engine/validator-engine`. The service keeps its existing arguments, database directory, and configuration.
 
-Sampling starts after initial sync and lasts **15 minutes** by default. To record for 30 minutes, run this command.
+Sampling starts after initial sync and lasts **15 minutes** by default. On x86-64, use this command to record for 30 minutes and let the script fetch AutoFDO if it needs to record without Last Branch Records (LBR).
 
 ```bash
-sudo /usr/src/ton/assembly/native/build-ubuntu-shared-pgo.sh --period 30
+sudo /usr/src/ton/assembly/native/build-ubuntu-shared-pgo.sh --period 30 --fetch-autofdo
 ```
 
 Specify a positive whole number of minutes as `--period MINUTES`, `--period=MINUTES`, or `period=MINUTES`. The command-line value takes precedence over the legacy `TON_PGO_SECONDS` environment variable.
@@ -36,18 +36,27 @@ The systemd service can start `validator-engine` directly or through a shell pip
 
 If several services run validators, set `TON_SERVICE` to choose one, for example `sudo env TON_SERVICE=validator.service /usr/src/ton/assembly/native/build-ubuntu-shared-pgo.sh --period 30`. Services that share the same binary will pick up the installed version on their next start.
 
-Run the script from a trusted Git checkout. It updates submodules to the revisions pinned by the current commit. On Ubuntu releases that provide LLVM 22 and `linux-perf` packages, install the dependencies with these commands.
+Run the script from a trusted Git checkout. It updates submodules to the revisions pinned by the current commit. With an APT repository that provides LLVM 22 enabled, install the build dependencies.
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y build-essential cmake ninja-build git autoconf automake \
-  libtool pkg-config python3 perl libjemalloc-dev clang-22 llvm-22 linux-perf curl unzip
+  libtool pkg-config python3 perl libjemalloc-dev clang-22 llvm-22 curl unzip
 perf version
 ```
 
-On Ubuntu releases that ship `perf` in `linux-tools`, install `linux-tools-common` and `linux-tools-$(uname -r)` for the running kernel. Event availability also depends on the CPU and virtual machine settings.
+If `perf version` prints a version, keep the existing installation. Otherwise, on Ubuntu 24.04 (Noble) with an Ubuntu kernel, install the matching tools separately. Adding `linux-perf` to the build dependencies on Noble causes APT to abort the entire install.
 
-**Recording without Last Branch Records (LBR)** requires an LLVM-enabled AutoFDO converter. Some `autofdo` packages ship a stub. Check for the required flag with `create_llvm_prof --helpfull 2>&1 | grep -- --use_lbr`. If the flag is missing on Linux x86-64, install the tested binary from [Google AutoFDO v0.30.1](https://github.com/google/autofdo/releases/tag/v0.30.1).
+```bash
+sudo apt-get install -y linux-tools-common "linux-tools-$(uname -r)"
+perf version
+```
+
+**Recording without LBR** requires `create_llvm_prof` with LLVM support. This converter is separate from `llvm-22`. Ubuntu 24.04's `autofdo` package for amd64 ships a converter with LLVM support disabled.
+
+On Linux x86-64, `--fetch-autofdo` downloads [Google AutoFDO v0.30.1](https://github.com/google/autofdo/releases/tag/v0.30.1) into the private run directory only when basic sampling is selected. The script checks the archive's SHA-256 before extraction and verifies the converter before replacing the validator. This leaves system tools unchanged. LBR recording skips the download.
+
+Without this flag, basic sampling uses the converter on the script's `PATH`. Check for `--use_lbr` with `sudo create_llvm_prof --helpfull 2>&1 | grep -- --use_lbr`. For a persistent installation on Linux x86-64, run the following commands once.
 
 ```bash
 (
@@ -74,6 +83,7 @@ On Ubuntu releases that ship `perf` in `linux-tools`, install `linux-tools-commo
 | `TON_BUILD_DIR` | `/usr/bin/ton` | Parent directory for `pgo-build` |
 | `TON_SERVICE` | Auto-detect | Service name, required when multiple validators are running |
 | `TON_PGO_RECORD` | `auto` | `lbr` requires branch stacks, `basic` selects AutoFDO |
+| `--fetch-autofdo` | Off | Download a verified converter for basic sampling on Linux x86-64 |
 | `TON_PGO_FREQ` | `49` with LBR, `199` without LBR | Target sampling frequency in Hz |
 | `--period MINUTES` | `15` | Recording duration after sync, in whole minutes |
 | `TON_PGO_SECONDS` | `900` | Legacy duration in seconds, used when the command line omits the period |
@@ -97,7 +107,9 @@ sudo /usr/bin/ton/pgo-build/sample-use/validator-engine/validator-engine -V
 
 Look for `PGO mode: sample-use`. If a step fails after the binary replacement, including a sync timeout, the script attempts to restore the backup and restart the service. If another process has replaced the executable, the script leaves it in place for the administrator to inspect.
 
-If the script reports `Invalid or empty sample profile`, check the workload during recording. A short recording on a lightly loaded node may yield too few samples. Retry with a longer `--period`. Check `probe.log` in the run directory for problems accessing `perf` events.
+If the script switches to basic sampling, it prints the reason and the path to `probe.log`. Check for a missing `llvm-profgen-22`, denied `perf` events, or empty branch stacks. Event availability depends on the CPU and virtual machine settings. If both basic events fail, resolve the `perf` error before retrying.
+
+If the script reports `Invalid or empty sample profile`, check the workload during recording. A short recording on a lightly loaded node may yield too few samples. Retry with a longer `--period`.
 
 To roll back manually after a successful or interrupted run, use the run directory and executable path printed at startup. Substitute the actual service name.
 

@@ -10,10 +10,12 @@ die() {
 }
 
 duration=${TON_PGO_SECONDS:-900}
+fetch_autofdo=false
 while (( $# )); do
   case "$1" in
     TON_SRC_DIR=*) TON_SRC_DIR=${1#*=} ;;
     TON_BUILD_DIR=*) TON_BUILD_DIR=${1#*=} ;;
+    --fetch-autofdo) fetch_autofdo=true ;;
     --period|--period=*|period=*)
       if [[ $1 == --period ]]; then
         (( $# >= 2 )) || die "--period requires a duration in minutes"
@@ -28,11 +30,13 @@ while (( $# )); do
       ;;
     -h|--help)
       cat <<'HELP'
-Usage: build-ubuntu-shared-pgo.sh [--period MINUTES] [TON_SRC_DIR=/usr/src/ton] [TON_BUILD_DIR=/usr/bin/ton]
+Usage: build-ubuntu-shared-pgo.sh [--period MINUTES] [--fetch-autofdo] [TON_SRC_DIR=/usr/src/ton] [TON_BUILD_DIR=/usr/bin/ton]
 Both paths can also be set in the environment. This command replaces the running
 validator-engine twice, restarts its service and waits for sync after each restart.
   --period MINUTES        record after initial sync for this many whole minutes (default: 15)
                           Also accepts --period=MINUTES or period=MINUTES.
+  --fetch-autofdo         download and verify Google AutoFDO v0.30.1 for this run
+                          when recording without LBR (Linux x86-64 only)
 Optional environment variables:
   TON_SERVICE             running systemd service (default: auto-detect)
   TON_PGO_RECORD          auto, lbr or basic (default: auto)
@@ -133,24 +137,61 @@ probe_event() {
   perf record -q -p "$pid" -F 49 "$@" -o "$run/probe.data" -- sleep 2 2>> "$run/probe.log"
 }
 
-choose_recorder() {
-  if [[ $record_mode != basic ]] && command -v llvm-profgen-22 >/dev/null &&
-     probe_event -e branches:u -b &&
-     perf script -i "$run/probe.data" -F brstack | awk '/0x[[:xdigit:]]+\/0x[[:xdigit:]]+/ {found=1} END {exit !found}'; then
-    record_mode=lbr
-    frequency=${TON_PGO_FREQ:-49}
-    events=(-e branches:u -b)
-    return
+prepare_autofdo() {
+  local help tool
+  if [[ $fetch_autofdo == true ]]; then
+    [[ $(uname -m) == x86_64 ]] || die "--fetch-autofdo requires Linux x86-64. Install create_llvm_prof for this architecture."
+    for tool in curl unzip sha256sum; do
+      command -v "$tool" >/dev/null || die "--fetch-autofdo requires $tool"
+    done
+    local archive="$run/autofdo.zip"
+    local checksum=8e104e6b4881eac659636dae17a6668af5d023a1d8dfe02d7f5a4df828838fb0
+    autofdo="$run/create_llvm_prof"
+    echo "Downloading Google AutoFDO v0.30.1 to $run"
+    curl -q -fsSL --proto '=https' -o "$archive" \
+      https://github.com/google/autofdo/releases/download/v0.30.1/create_llvm_prof-x86_64-v0.30.1.zip
+    echo "$checksum  $archive" | sha256sum --check --status || die "AutoFDO archive checksum mismatch"
+    unzip -p "$archive" create_llvm_prof > "$autofdo"
+    chmod 700 "$autofdo"
+    rm -- "$archive"
+  else
+    autofdo=$(command -v create_llvm_prof) ||
+      die "create_llvm_prof is missing from PATH. Install LLVM-enabled AutoFDO or rerun with --fetch-autofdo on x86-64."
   fi
-  [[ $record_mode != lbr ]] || die "No usable branch stacks or missing llvm-profgen-22. See $run/probe.log"
+  # The official binary exits with status 1 after displaying its help.
+  help=$("$autofdo" --helpfull 2>&1 || true)
+  if [[ $help != *--use_lbr* ]]; then
+    [[ $fetch_autofdo == false ]] || die "Cannot run the downloaded converter. Check '$autofdo --helpfull' and mount permissions."
+    die "$autofdo did not report --use_lbr support. Install LLVM-enabled AutoFDO or rerun with --fetch-autofdo on x86-64."
+  fi
+}
+
+choose_recorder() {
+  local reason event
+  if [[ $record_mode != basic ]]; then
+    if ! command -v llvm-profgen-22 >/dev/null; then
+      reason="llvm-profgen-22 is missing from PATH"
+    elif ! probe_event -e branches:u -b; then
+      reason="perf could not record branch stacks"
+    elif ! perf script -i "$run/probe.data" -F brstack 2>> "$run/probe.log" |
+        awk '/0x[[:xdigit:]]+\/0x[[:xdigit:]]+/ {found=1} END {exit !found}'; then
+      reason="perf returned no usable branch stacks"
+    else
+      record_mode=lbr
+      frequency=${TON_PGO_FREQ:-49}
+      events=(-e branches:u -b)
+      return
+    fi
+    echo "$reason" >> "$run/probe.log"
+    [[ $record_mode != lbr ]] || die "$reason. See $run/probe.log"
+    echo "$reason. Trying basic sampling. See $run/probe.log" >&2
+  fi
   record_mode=basic
   frequency=${TON_PGO_FREQ:-199}
-  local help event
-  help=$(create_llvm_prof --helpfull 2>&1 || true)
-  [[ $help == *--use_lbr* ]] || die "Install an LLVM-enabled AutoFDO create_llvm_prof with --use_lbr support"
   for event in cycles:u cpu-clock:u; do
     if probe_event -e "$event"; then
       events=(-e "$event")
+      prepare_autofdo
       return
     fi
   done
@@ -278,7 +319,7 @@ grep -q "^$build_id " "$run/build-ids" || die "No samples for the expected valid
 if [[ $record_mode == lbr ]]; then
   llvm-profgen-22 --binary="$prepared" --perfdata="$run/perf.data" --output="$profile" --format=extbinary
 else
-  create_llvm_prof --binary="$prepared" --profile="$run/perf.data" --out="$profile" --use_lbr=false --format=extbinary
+  "$autofdo" --binary="$prepared" --profile="$run/perf.data" --out="$profile" --use_lbr=false --format=extbinary
 fi
 llvm-profdata-22 show --sample "$profile" |
   awk '/^Function: .*: [1-9][0-9]*,/ {count++} END {print count+0, "sampled functions"; exit !count}' ||
