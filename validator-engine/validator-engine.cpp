@@ -2286,6 +2286,23 @@ void ValidatorEngine::start_validator() {
 
   validator_manager_ = ton::validator::ValidatorManagerFactory::create(validator_options_, db_root_, keyring_.get(),
                                                                        adnl_.get(), overlay_manager_.get());
+#if defined(TON_VALIDATOR_SAMPLE_MODE)
+  // Bind readiness to this systemd start, even if a previous marker survived a restart.
+  if (const char *id = std::getenv("INVOCATION_ID"); id && *id) {
+    auto on_sync = [path = db_root_ + "/.ton-pgo-ready", invocation = std::string(id)](td::Result<> result) {
+      if (result.is_error()) {
+        LOG(ERROR) << "Initial sync failed: " << result.error();
+        return;
+      }
+      auto status = td::atomic_write_file(path, invocation);
+      if (status.is_error()) {
+        LOG(ERROR) << "Cannot publish PGO readiness: " << status;
+      }
+    };
+    td::actor::send_closure(validator_manager_, &ton::validator::ValidatorManagerInterface::wait_initial_sync,
+                            std::move(on_sync));
+  }
+#endif
   td::actor::send_closure(exporter_.get(), &ton::PrometheusExporter::add<ton::validator::ValidatorManagerInterface>,
                           validator_manager_.get(), &ton::validator::ValidatorManagerInterface::collect);
 
@@ -5454,6 +5471,8 @@ int main(int argc, char *argv[]) {
     std::cout << "PGO mode: generate\n";
 #elif defined(TON_VALIDATOR_PGO_USE)
     std::cout << "PGO mode: use\n";
+#elif defined(TON_VALIDATOR_SAMPLE_MODE)
+    std::cout << "PGO mode: " << TON_VALIDATOR_SAMPLE_MODE << '\n';
 #endif
     std::exit(0);
   });

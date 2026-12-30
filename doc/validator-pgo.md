@@ -1,5 +1,9 @@
 # Training and testing validator-engine with Clang PGO
 
+For a running Ubuntu systemd service, use the automated SamplePGO workflow. It builds `sample-prepare`, records with `perf` for 15 minutes after initial sync, then builds and deploys `sample-use`. Set `--period MINUTES` to change the recording duration. [SamplePGO server guide](validator-pgo-server.md)
+
+## Instrumentation-based PGO with ton-mesh
+
 On Linux with Clang 22, the same TON checkout can build three Release variants. Use `off` for the ordinary ThinLTO baseline, `generate` to count which code paths the nodes execute, and `use` to optimize a new binary with the resulting profile. The `ton-mesh` build helper still selects its portable CPU architecture. The controller needs the Clang profiling runtime (Ubuntu package `libclang-rt-22-dev`) and `llvm-profdata-22` (`llvm-22`). The collector uses Linux PID file descriptors and Python 3.9 or later, available on Ubuntu 22.04, 24.04 and 26.04.
 
 ## 1. Build and run the training binary

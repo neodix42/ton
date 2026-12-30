@@ -9,6 +9,8 @@ if(TON_PGO_MODE STREQUAL "generate")
   target_compile_definitions(validator-engine PRIVATE "$<$<CONFIG:Release>:TON_VALIDATOR_PGO_GENERATE>")
 elseif(TON_PGO_MODE STREQUAL "use")
   target_compile_definitions(validator-engine PRIVATE "$<$<CONFIG:Release>:TON_VALIDATOR_PGO_USE>")
+elseif(TON_PGO_MODE MATCHES "^sample-")
+  target_compile_definitions(validator-engine PRIVATE "$<$<CONFIG:Release>:TON_VALIDATOR_SAMPLE_MODE=\"${TON_PGO_MODE}\">")
 endif()
 target_link_libraries(validator-engine metrics overlay tdutils tdactor adnl tl_api dht
   quic full-node validator ton_validator validator
