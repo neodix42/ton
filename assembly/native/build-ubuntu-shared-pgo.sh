@@ -63,30 +63,52 @@ for tool in clang-22 clang++-22 llvm-profdata-22 cmake ninja git systemctl perf 
   command -v "$tool" >/dev/null || die "Install $tool first"
 done
 
-# Inspect the executable actually running, including when ExecStart uses a symlink.
-if [[ -z $service ]]; then
-  units=$(systemctl show --type=service --state=running --property=Id,MainPID '*.service')
-  matches=()
-  while read -r name unit_pid; do
-    exe=$(readlink "/proc/$unit_pid/exe") || continue
-    if [[ ${exe##*/} == validator-engine ]]; then
-      matches+=("$name")
+# In a logging pipeline MainPID is the shell. Match executables within the
+# unit so perf, the sync marker and deployment all refer to the same child.
+find_validator() {
+  local units name leader group file proc_pid exe
+  local -a filter=(--type=service --state=running '*.service') pids
+  if [[ -n $service ]]; then
+    filter=("$service")
+  fi
+  units=$(systemctl show --property=Id,MainPID,ControlGroup "${filter[@]}")
+  found_pid=
+  while read -r name leader group; do
+    pids=("$leader")
+    if [[ $group == /?* ]]; then
+      for file in "/sys/fs/cgroup$group/cgroup.procs" "/sys/fs/cgroup/systemd$group/cgroup.procs"; do
+        if [[ -r $file ]]; then
+          mapfile -t pids < "$file"
+          break
+        fi
+      done
     fi
+    for proc_pid in "${pids[@]}"; do
+      exe=$(readlink "/proc/$proc_pid/exe") || continue
+      [[ ${exe##*/} == validator-engine ]] || continue
+      if [[ -n $found_pid && $found_pid != "$proc_pid" ]]; then
+        [[ $service != "$name" ]] || die "Multiple validator-engine processes in $name"
+        die "Found validators in $service and $name. Set TON_SERVICE to select one."
+      fi
+      service=$name
+      found_pid=$proc_pid
+    done
   done < <(awk -F= '
     /^Id=/ {name=$2}
     /^MainPID=/ {pid=$2}
-    name != "" && pid != "" {print name, pid; name=pid=""}
-  ' <<< "$units")
-  (( ${#matches[@]} == 1 )) || die "Expected one running validator-engine. Found ${#matches[*]}: ${matches[*]}. Set TON_SERVICE."
-  service=${matches[0]}
-fi
-[[ $service =~ ^[[:alnum:]_.@:-]+$ && $service != -* ]] || die "Invalid service name"
-main_pid() {
-  systemctl show "$service" --property=MainPID --value
+    /^ControlGroup=/ {group=$2}
+    /^$/ {
+      if (name && pid > 0) print name, pid, group
+      name=pid=group=""
+    }
+  ' <<< "$units"$'\n')
 }
 
-pid=$(main_pid)
-engine=$(readlink -e "/proc/$pid/exe") || die "Cannot access MainPID of $service"
+[[ -z $service || ( $service =~ ^[[:alnum:]_.@:-]+$ && $service != -* ) ]] || die "Invalid service name"
+find_validator
+[[ -n $found_pid ]] || die "No running validator-engine found in ${service:-running systemd services}"
+pid=$found_pid
+engine=$(readlink -e "/proc/$pid/exe") || die "Cannot access validator PID $pid of $service"
 [[ ${engine##*/} == validator-engine && -x $engine ]] || die "Unexpected executable $engine"
 [[ $engine != "$work/"* ]] || die "Choose a TON_BUILD_DIR outside the running engine tree"
 engine_dir=$(dirname -- "$engine")
@@ -100,7 +122,8 @@ profile="$run/validator.sampleprof"
 echo "Service $service, PID $pid, executable $engine, run $run"
 
 check_running() {
-  [[ $(main_pid) == "$pid" && /proc/$pid/exe -ef $engine ]] || die "Validator process or binary changed during the run"
+  find_validator
+  [[ $found_pid == "$pid" && /proc/$pid/exe -ef $engine ]] || die "Validator process or binary changed during the run"
   systemctl is-active --quiet "$service" || die "$service is no longer active"
 }
 
@@ -173,8 +196,11 @@ wait_for_sync() {
   # Type=simple services can be considered started before execve completes.
   deadline=$((SECONDS + 15))
   while true; do
-    pid=$(main_pid)
-    [[ /proc/$pid/exe -ef $engine ]] && break
+    find_validator
+    if [[ -n $found_pid && /proc/$found_pid/exe -ef $engine ]]; then
+      pid=$found_pid
+      break
+    fi
     (( SECONDS < deadline )) || die "Service did not start $engine"
     sleep 1
   done

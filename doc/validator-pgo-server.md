@@ -10,7 +10,7 @@ If the server has the required dependencies and a TON checkout with SamplePGO su
 sudo /usr/src/ton/assembly/native/build-ubuntu-shared-pgo.sh
 ```
 
-The script stores builds and results in `/usr/bin/ton/pgo-build`. It installs each build at the executable path of the service’s main process, for example `/usr/bin/ton/validator-engine/validator-engine`. The service keeps its existing arguments, database directory, and configuration.
+The script stores builds and results in `/usr/bin/ton/pgo-build`. It installs each build at the path of the running `validator-engine` executable, for example `/usr/bin/ton/validator-engine/validator-engine`. The service keeps its existing arguments, database directory, and configuration.
 
 Sampling starts after initial sync and lasts **15 minutes** by default. To record for 30 minutes, run this command.
 
@@ -32,7 +32,9 @@ sudo env TON_SERVICE=validator.service CMAKE_BUILD_PARALLEL_LEVEL=2 \
 
 ## Prepare the server
 
-The systemd service must run `validator-engine` as its main process. If several services share the same binary, `TON_SERVICE` selects the service to restart. The others will pick up the installed version on their next start.
+The systemd service can start `validator-engine` directly or through a shell pipeline such as `validator-engine … | sed … | logger`. The script finds the validator in the service’s control group and checks its PID again after each restart. The service must contain exactly one `validator-engine` process. A wrapper must pass systemd’s `INVOCATION_ID` environment variable to the validator so it can signal initial sync.
+
+If several services run validators, set `TON_SERVICE` to choose one, for example `sudo env TON_SERVICE=validator.service /usr/src/ton/assembly/native/build-ubuntu-shared-pgo.sh --period 30`. Services that share the same binary will pick up the installed version on their next start.
 
 Run the script from a trusted Git checkout. It updates submodules to the revisions pinned by the current commit. On Ubuntu releases that provide LLVM 22 and `linux-perf` packages, install the dependencies with these commands.
 
@@ -60,7 +62,7 @@ On Ubuntu releases that ship `perf` in `linux-tools`, install `linux-tools-commo
 
 ## What happens during a run
 
-1. The script identifies a single matching service and probes `perf` on its current PID. If branch stacks and `llvm-profgen-22` are available, it selects `branches:u -b`. Otherwise, it tries instruction address sampling with `cycles:u`, then `cpu-clock:u`, and uses `create_llvm_prof --use_lbr=false` for conversion.
+1. The script identifies the service and probes `perf` on the validator PID. If branch stacks and `llvm-profgen-22` are available, it selects `branches:u -b`. Otherwise, it tries instruction address sampling with `cycles:u`, then `cpu-clock:u`, and uses `create_llvm_prof --use_lbr=false` for conversion.
 2. It builds only the `validator-engine` target with `-DTON_PGO_MODE=sample-prepare`, backs up the original binary, and atomically installs the prepared binary. The first restart launches this build.
 3. After initial sync, the validator writes the systemd invocation ID to `<database directory>/.ton-pgo-ready`. The script starts recording with `perf` only when the marker matches the current `InvocationID`. Keep the node under its usual workload for the recording period.
 4. The script checks the build ID, converts the recording to `validator.sampleprof`, and verifies that the profile contains functions with nonzero counts. The prepared validator continues running during the second build.
